@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>포켓챗</title>
+<meta name="description" content="인터넷 없이 내 폰 안에서만 돌아가는 개인 AI 챗봇">
+<meta name="theme-color" content="#1c2140">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <button id="btnMenu" class="icon" aria-label="대화 목록">
+    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <div class="ttl">
+    <b id="botName">포켓챗</b>
+    <button id="modelChip" class="chip" type="button">모델 없음</button>
+  </div>
+  <button id="btnNew" class="icon" aria-label="새 대화">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <button id="btnSettings" class="icon" aria-label="설정">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+  </button>
+</header>
+
+<main id="main">
+  <!-- 모델 선택 화면 -->
+  <section id="setup" hidden>
+    <div class="hero">
+      <h1>내 폰 안에서만 도는 AI</h1>
+      <p>모델을 한 번만 받아두면 그 뒤로는 비행기 모드에서도 대화할 수 있어. 대화 내용은 어디로도 안 나가.</p>
+    </div>
+    <button id="btnBack" class="btn ghost back" hidden>← 대화로 돌아가기</button>
+    <div id="diag" class="diag" hidden>
+      <b>모델을 메모리에 못 올렸어</b>
+      <p class="hint">아래 내용을 복사해서 보내주면 원인을 찾을 수 있어. 그동안 더 작은 모델(Qwen2.5 0.5B)을 써 봐.</p>
+      <pre id="diagText"></pre>
+      <button id="btnDiagCopy" class="btn ghost" type="button">문제 정보 복사</button>
+    </div>
+    <h2>모델 고르기</h2>
+    <div id="modelList" class="cards"></div>
+
+    <details class="more">
+      <summary>다른 모델 쓰기</summary>
+      <label class="fld">GGUF 파일 주소 (URL)
+        <input id="customUrl" type="url" inputmode="url" placeholder="https://huggingface.co/.../model-Q4_K_M.gguf" autocomplete="off">
+      </label>
+      <button id="btnCustomUrl" class="btn">이 주소로 받기</button>
+      <p class="hint">Hugging Face의 <code>resolve/main/...gguf</code> 주소를 넣어. Q4_K_M 양자화, 2GB 이하 모델을 추천해.</p>
+      <label class="fld">폰에 있는 GGUF 파일
+        <input id="localFile" type="file" accept=".gguf,application/octet-stream">
+      </label>
+      <p class="hint">파일로 불러온 모델은 앱 저장소에 복사해 둬서 다음에도 바로 쓸 수 있어.</p>
+    </details>
+
+    <p id="storageInfo" class="hint"></p>
+  </section>
+
+  <!-- 로딩 -->
+  <section id="loading" hidden>
+    <div class="load">
+      <p id="loadTitle">모델 준비 중…</p>
+      <div class="prog"><i id="loadBar"></i></div>
+      <p id="loadDetail" class="hint"></p>
+      <button id="btnCancelLoad" class="btn ghost">취소</button>
+    </div>
+  </section>
+
+  <!-- 대화 -->
+  <section id="chat" hidden>
+    <div id="msgs" aria-live="polite"></div>
+  </section>
+</main>
+
+<footer id="composer" hidden>
+  <textarea id="input" rows="1" placeholder="메시지 보내기" enterkeyhint="send"></textarea>
+  <button id="btnSend" class="send" aria-label="보내기">
+    <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+  </button>
+</footer>
+
+<!-- 대화 목록 서랍 -->
+<aside id="drawer" class="drawer" hidden>
+  <div class="sheet-h">
+    <b>대화 목록</b>
+    <button class="icon close" data-close aria-label="닫기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <button id="btnNew2" class="btn">새 대화</button>
+  <ul id="convList"></ul>
+</aside>
+
+<!-- 설정 -->
+<aside id="settings" class="drawer right" hidden>
+  <div class="sheet-h">
+    <b>설정</b>
+    <button class="icon close" data-close aria-label="닫기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <form id="setForm">
+    <h3>챗봇 성격</h3>
+    <label class="fld">이름 <input id="sName" maxlength="20"></label>
+    <div class="presets" id="personaPresets"></div>
+    <label class="fld">시스템 프롬프트
+      <textarea id="sPrompt" rows="6"></textarea>
+    </label>
+
+    <h3>생성 옵션</h3>
+    <label class="fld">창의성 (temperature) <output id="oTemp"></output>
+      <input id="sTemp" type="range" min="0" max="1.5" step="0.05">
+    </label>
+    <label class="fld">답변 최대 길이 (토큰)
+      <select id="sMax"><option>256</option><option>512</option><option>1024</option><option>2048</option></select>
+    </label>
+    <label class="fld">기억하는 대화 길이 (컨텍스트)
+      <select id="sCtx"><option>1024</option><option>2048</option><option>4096</option><option>8192</option></select>
+    </label>
+    <p class="hint">컨텍스트를 늘리면 앞 대화를 더 오래 기억하는 대신 메모리를 더 써. 바꾸면 모델을 다시 불러와.</p>
+    <button class="btn" type="submit">저장</button>
+
+    <h3>모델</h3>
+    <p id="curModel" class="hint"></p>
+    <button id="btnChangeModel" class="btn ghost" type="button">모델 바꾸기 / 관리</button>
+
+    <h3>백업</h3>
+    <div class="row">
+      <button id="btnExport" class="btn ghost" type="button">내보내기</button>
+      <label class="btn ghost file">가져오기<input id="importFile" type="file" accept="application/json,.json"></label>
+    </div>
+    <p class="hint">설정이랑 대화 전부를 JSON 파일 하나로 저장해. 나중에 네이티브 앱으로 옮길 때도 이 파일을 그대로 쓸 수 있어.</p>
+    <button id="btnWipe" class="btn danger" type="button">대화 전부 지우기</button>
+    <p id="envInfo" class="hint"></p>
+  </form>
+</aside>
+
+<div id="scrim" hidden></div>
+<div id="toast" role="status" hidden></div>
+<div id="dlg" class="dlg" hidden>
+  <div class="dlg-box">
+    <p id="dlgMsg"></p>
+    <div class="row end">
+      <button id="dlgNo" class="btn ghost">취소</button>
+      <button id="dlgYes" class="btn danger">확인</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
