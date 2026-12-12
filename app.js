@@ -2,7 +2,7 @@
 import { Wllama, WllamaAbortError } from './wllama-4.0.0.js';
 
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 const STORE_KEY = 'pocketchat.v1';
 const LOCAL_HOST = 'https://local.pocketchat/'; // 폰에서 불러온 파일에 붙이는 가짜 주소 (네트워크로 안 나감)
 
@@ -269,7 +269,7 @@ async function loadModel(url, attempt = 0, planIds = null) {
       prefs.modelMode = { ...(prefs.modelMode || {}), [url]: ok.id }; savePrefs();
       const gpu = ok.gpu, nCtx = ok.n_ctx;
       if (nCtx < want) { state.settings.nCtx = nCtx; toast(`메모리가 부족해서 기억하는 대화 길이를 ${nCtx}로 줄였어`); }
-      loaded = { url, name: modelLabel(url), nCtx, gpu, mode: ok.label };
+      loaded = { url, name: modelLabel(url), nCtx, gpu, mode: ok.label, modeId: ok.id };
       tokCache.clear();
       state.settings.modelUrl = url;
       state.settings.modelName = loaded.name;
@@ -318,6 +318,9 @@ function planTries(url, want, ids) {
   // 메모리 적은 폰은 가벼운 방식부터, 넉넉한 폰은 빠른 방식부터
   const order = lowMemDevice() ? ['lite', 'st', 'split2', 'gpu'] : ['gpu', 'cpu', 'lite', 'split2', 'st'];
   let list = order.map((k) => T[k]).filter((t) => t.on);
+  // 답하다가 엔진이 멈췄던 방식은 이 모델에선 빼기 (다 빠지면 그냥 전부)
+  const avoid = prefs.avoid?.[url] || [];
+  if (list.some((t) => !avoid.includes(t.id))) list = list.filter((t) => !avoid.includes(t.id));
   const prev = prefs.modelMode?.[url];
   if (prev && list.some((t) => t.id === prev)) list = [...list.filter((t) => t.id === prev), ...list.filter((t) => t.id !== prev)];
   return list;
@@ -461,7 +464,7 @@ function updateChip() {
 function msgHTML(m, i, last) {
   const body = m.role === 'assistant' ? md(stripThink(m.content)) || '<span class="dots"><i></i><i></i><i></i></span>' : esc(m.content).replace(/\n/g, '<br>');
   const tools = m.role === 'assistant' && !m.pending
-    ? `<div class="tools"><button data-copy="${i}">복사</button>${last ? `<button data-regen="${i}">다시 답하기</button>` : ''}${m.stat ? `<span>${esc(m.stat)}</span>` : ''}</div>` : '';
+    ? `<div class="tools"><button data-copy="${i}">복사</button>${last ? `<button data-regen="${i}">다시 답하기</button>` : ''}${m.stat ? `<span>${esc(m.stat)}</span>` : ''}${m.diag ? `<button data-diag="${i}">문제 정보 복사</button>` : ''}</div>` : '';
   return `<div class="msg ${m.role}${m.err ? ' err' : ''}"><div class="bub">${body}</div>${tools}</div>`;
 }
 function renderMsgs() {
@@ -540,12 +543,15 @@ async function generate(c) {
   setSending(true);
   genAbort = new AbortController();
   let timings = null;
+  let crashed = null;
   let raf = 0;
   const paint = () => { raf = 0; const b = bub(); if (b) b.innerHTML = md(stripThink(a.content)) || '<span class="dots"><i></i><i></i><i></i></span>'; scrollDown(); };
   try {
     await withWakeLock(async () => {
       const { messages, dropped } = await buildMessages(history);
       if (dropped > 0 && !c.trimNote) { c.trimNote = true; toast('대화가 길어서 오래된 부분은 잊고 답해'); }
+      // (테스트용) localStorage 'pocketchat.debugCrash'가 있으면 엔진이 멈춘 척
+      if (localStorage.getItem('pocketchat.debugCrash')) { localStorage.removeItem('pocketchat.debugCrash'); throw new Error('wllama has crashed, please reload the module'); }
       const it = await wllama.createChatCompletion({
         messages, stream: true, abortSignal: genAbort.signal,
         temperature: state.settings.temp, max_tokens: maxReply(),
@@ -561,7 +567,16 @@ async function generate(c) {
   } catch (e) {
     if (!(e instanceof WllamaAbortError || e?.name === 'AbortError' || genAbort?.signal.aborted)) {
       console.error(e);
-      if (!a.content) { a.content = e?.tooLong ? e.message : '답을 만들다가 문제가 생겼어: ' + (e?.message || e); a.err = true; }
+      const msg = String(e?.message || e);
+      if (/crash|reload the module|abort|device lost|RuntimeError|unreachable|memory access|out of memory/i.test(msg) && loaded) {
+        // 엔진이 멈춤: 원인 기록하고, 이 모델은 다음부터 이번 방식을 피해서 다시 불러옴
+        a.diag = [`모델: ${loaded.name} · 방식: ${loaded.mode} (${loaded.modeId})`, `오류: ${msg}`, envSummary(), '', ...logBuf.filter((l) => !l.startsWith('D ') && !/client connection/i.test(l)).slice(-60)].join('\n');
+        prefs.avoid = { ...(prefs.avoid || {}), [loaded.url]: [...new Set([...(prefs.avoid?.[loaded.url] || []), loaded.modeId])] };
+        savePrefs();
+        crashed = loaded.url;
+        a.content = (a.content ? a.content + '\n\n' : '') + `(엔진이 멈췄어: ${loaded.mode} 방식이 이 컴퓨터/폰에선 버거운 것 같아. 더 안전한 방식으로 다시 불러올게.)`;
+        a.err = true;
+      } else if (!a.content) { a.content = e?.tooLong ? e.message : '답을 만들다가 문제가 생겼어: ' + msg; a.err = true; }
       if (!e?.tooLong && /context|exceed|kv cache/i.test(e?.message || '')) toast('기억 공간이 꽉 찼어. 새 대화를 시작하거나 설정에서 컨텍스트를 늘려줘.');
     }
   } finally {
@@ -577,6 +592,14 @@ async function generate(c) {
     setSending(false);
     save(true);
     if (curConv() === c) renderMsgs();
+    if (crashed) {
+      // 멈춘 엔진은 못 살려서, 깨끗한 화면에서 다시 불러오기
+      loaded = null; updateChip();
+      toast('엔진이 멈춰서 다른 방식으로 다시 불러올게');
+      try { sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify({ url: crashed, next: 0, plan: null, ts: Date.now(), log: [] })); } catch {}
+      setTimeout(() => location.reload(), 2500);
+      return;
+    }
     if (pendingReload) { pendingReload = false; applyCtx(); }
   }
 }
@@ -701,6 +724,9 @@ async function importData(file) {
     if (b.dataset.sug) { send(b.dataset.sug); return; }
     if (b.dataset.copy != null && c) {
       try { await navigator.clipboard.writeText(c.msgs[+b.dataset.copy].content); toast('복사했어'); } catch { toast('복사가 안 됐어'); }
+    }
+    if (b.dataset.diag != null && c) {
+      try { await navigator.clipboard.writeText(c.msgs[+b.dataset.diag].diag || ''); toast('복사했어. 채팅에 붙여넣어 줘'); } catch { toast('복사가 안 됐어'); }
     }
     if (b.dataset.regen != null && c && !genAbort) {
       if (!loaded) { toast('먼저 모델을 골라줘'); return; }
