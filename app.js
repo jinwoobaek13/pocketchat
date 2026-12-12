@@ -2,6 +2,7 @@
 import { Wllama, WllamaAbortError } from './wllama-4.0.0.js';
 
 const $ = (s) => document.querySelector(s);
+const APP_VERSION = '1.3';
 const STORE_KEY = 'pocketchat.v1';
 const LOCAL_HOST = 'https://local.pocketchat/'; // 폰에서 불러온 파일에 붙이는 가짜 주소 (네트워크로 안 나감)
 
@@ -543,7 +544,7 @@ function fillSettings() {
     navigator.gpu ? 'WebGPU 있음' : 'WebGPU 없음',
     navigator.onLine ? '온라인' : '오프라인',
   ];
-  $('#envInfo').textContent = '실행 환경: ' + env.join(' · ');
+  $('#envInfo').textContent = `앱 버전 ${APP_VERSION} · 실행 환경: ` + env.join(' · ');
   updateChip();
 }
 async function saveSettings(ev) {

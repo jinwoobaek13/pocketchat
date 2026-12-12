@@ -3,14 +3,14 @@
 // 2) 응답에 COOP/COEP 헤더를 붙여 cross-origin isolation을 켬 → 멀티스레드 추론 가능
 //    (GitHub Pages처럼 헤더를 못 바꾸는 호스팅에서도 동작)
 // 엔진 파일(wllama-<버전>.*)은 이름에 버전이 있어서, 엔진을 바꾸면 주소 자체가 바뀜.
-const SHELL_CACHE = 'pocketchat-shell-v1';
+const SHELL_CACHE = 'pocketchat-shell-v2';
 const VENDOR_CACHE = 'pocketchat-vendor';
 const SHELL = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 const VENDOR = ['./wllama-4.0.0.js', './wllama-4.0.0.wasm'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
-    await (await caches.open(SHELL_CACHE)).addAll(SHELL);
+    await (await caches.open(SHELL_CACHE)).addAll(SHELL.map((u) => new Request(u, { cache: 'no-cache' })));
     const v = await caches.open(VENDOR_CACHE);
     for (const u of VENDOR) if (!(await v.match(u))) await v.add(u);
     // 처음 설치할 때만 바로 활성화. 업데이트는 앱을 완전히 닫았다 열 때 적용 (실행 중인 페이지와 엔진이 어긋나지 않게)
@@ -69,12 +69,13 @@ self.addEventListener('fetch', (e) => {
   }
 
   // 앱 화면 파일: 네트워크 우선 (업데이트 반영), 3초 안에 안 오면 저장본
+  // cache: 'no-cache' = 브라우저 HTTP 캐시(GitHub Pages는 10분)를 믿지 않고 매번 서버에 새 버전 확인
   const nav = req.mode === 'navigate';
   const key = nav && isAppRoot(url) ? './index.html' : req;
   e.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
     try {
-      const res = await fetchWithTimeout(req, 3000);
+      const res = await fetchWithTimeout(new Request(req, { cache: 'no-cache' }), 3000);
       if (res.ok && res.type === 'basic' && (!nav || isAppRoot(url))) cache.put(key, res.clone()).catch(() => {});
       return isolate(res);
     } catch (err) {
