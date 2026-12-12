@@ -1,0 +1,18 @@
+{
+  "name": "포켓챗 - 내 폰 속 AI",
+  "short_name": "포켓챗",
+  "description": "인터넷 없이 내 폰 안에서만 돌아가는 개인 AI 챗봇",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1c2140",
+  "theme_color": "#1c2140",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
