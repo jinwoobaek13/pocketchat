@@ -2,7 +2,7 @@
 import { Wllama, WllamaAbortError } from './wllama-4.0.0.js';
 
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.5';
 const STORE_KEY = 'pocketchat.v1';
 const LOCAL_HOST = 'https://local.pocketchat/'; // 폰에서 불러온 파일에 붙이는 가짜 주소 (네트워크로 안 나감)
 
@@ -34,11 +34,36 @@ const MODELS = [
     note: '조금 더 똑똑하지만 느려. RAM 8GB 이상 폰 추천.',
     url: HF + 'unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
   },
+  {
+    id: 'qwen25-3b', name: 'Qwen2.5 3B', size: '약 2.0GB', big: true,
+    note: '1.5B보다 확실히 자연스러워. 컴퓨터나 RAM 8GB 이상 폰용.',
+    url: HF + 'Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf',
+  },
+  {
+    id: 'qwen3-4b-2507', name: 'Qwen3 4B (2507)', size: '약 2.5GB', big: true, recBig: true,
+    note: '이 목록에서 제일 똑똑해. 지시도 잘 따르고 한국어도 자연스러운 편. 컴퓨터용.',
+    url: HF + 'unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf',
+  },
+  {
+    id: 'gemma3-4b', name: 'Gemma 3 4B', size: '약 2.5GB', big: true,
+    note: '구글 모델. 대화가 부드럽고 말투 흉내를 잘 내. 컴퓨터용.',
+    url: HF + 'unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf',
+  },
 ];
 
+// 모델마다 제작사 권장 생성 설정 (온도는 사용자 설정을 씀)
+function samplingFor(url) {
+  const u = url.toLowerCase();
+  if (u.includes('qwen3')) return { top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.0 };
+  if (u.includes('qwen2.5')) return { top_p: 0.8, top_k: 20, min_p: 0.05, repeat_penalty: 1.05 };
+  if (u.includes('gemma')) return { top_p: 0.95, top_k: 64, min_p: 0.01, repeat_penalty: 1.0 };
+  if (u.includes('exaone')) return { top_p: 0.95, top_k: 50, min_p: 0.05, repeat_penalty: 1.05 };
+  return { top_p: 0.9, top_k: 40, min_p: 0.05, repeat_penalty: 1.1 };
+}
+
 const PERSONAS = [
-  { label: '반말 친구', name: '포키', prompt: '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.' },
-  { label: '존댓말 비서', name: '비서', prompt: '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.' },
+  { label: '반말 친구', name: '포키', prompt: '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 존댓말(~요, ~습니다)은 절대 쓰지 마. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.\n\n말투 예시:\n사용자: 너 뭐 할 줄 알아?\n너: 나? 궁금한 거 대답해 주고, 글 다듬어 주고, 심심하면 같이 수다 떨 수 있어. 뭐 해볼래?\n사용자: 오늘 너무 피곤하다\n너: 아 고생했네… 오늘은 일찍 씻고 푹 자. 내일 일은 내일 생각하자!' },
+  { label: '존댓말 비서', name: '비서', prompt: '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.\n\n말투 예시:\n사용자: 내일 일정 정리 좀 도와줘\n비서: 네, 도와드릴게요. 내일 해야 할 일을 알려주시면 시간 순서대로 정리해 드리겠습니다.' },
   { label: '영어 선생님', name: 'Teacher', prompt: 'You are a friendly English tutor for a Korean learner. Reply in simple English, then add a short Korean explanation. Gently correct the user\'s English mistakes.' },
 ];
 
@@ -53,8 +78,14 @@ function load() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch {}
   s = s && typeof s === 'object' ? s : {};
+  const st = { ...DEFAULTS, ...(s.settings || {}) };
+  const OLD = {
+    '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.': PERSONAS[0].prompt,
+    '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.': PERSONAS[1].prompt,
+  };
+  if (OLD[st.prompt]) st.prompt = OLD[st.prompt];
   return {
-    settings: { ...DEFAULTS, ...(s.settings || {}) },
+    settings: st,
     convs: Array.isArray(s.convs) ? s.convs : [],
     cur: s.cur || null,
   };
@@ -128,11 +159,14 @@ const engineLog = {
   warn: (...a) => { keepLog('W', a); console.warn(...a); },
   error: (...a) => { keepLog('E', a); console.error(...a); },
 };
+let bitness = '';
+try { navigator.userAgentData?.getHighEntropyValues(['bitness', 'model']).then((v) => { bitness = (v.bitness || '') + (v.model ? ' · 기기 ' + v.model : ''); }).catch(() => {}); } catch {}
 function envSummary() {
   return [
     'UA: ' + navigator.userAgent,
     `격리(멀티스레드): ${window.crossOriginIsolated} · 코어 ${navigator.hardwareConcurrency || '?'} · RAM ${navigator.deviceMemory ? navigator.deviceMemory + 'GB+' : '?'}`,
     `WebGPU: ${!!navigator.gpu} · JSPI: ${typeof WebAssembly.Suspending === 'function'}`,
+    `JS 메모리 한도: ${performance.memory ? fmtBytes(performance.memory.jsHeapSizeLimit) : '?'} · 비트: ${bitness || '?'}`,
   ].join('\n');
 }
 function newEngine() {
@@ -167,8 +201,10 @@ async function withWakeLock(fn) {
   try { return await fn(); } finally { try { await lock?.release(); } catch {} }
 }
 
-async function loadModel(url) {
+async function loadModel(url, attempt = 0, planIds = null) {
   if (busy) return;
+  // 이 화면에서 이미 한 번 실패했으면 메모리가 지저분해: 새로고침부터
+  if (dirty && attempt === 0) { retryAfterReload(url, 0, true); return; }
   busy = true;
   show('loading');
   $('#diag').hidden = true;
@@ -205,43 +241,34 @@ async function loadModel(url) {
       replaced = true;
       loaded = null;
       await unload();
-      // 폰마다 되는 조합이 달라서 차례로 시도: GPU → CPU → 나눠 싣는 CPU
-      // (메모리 4GB급 폰은 1GB짜리 덩어리를 한 번에 못 잡아서, 모델을 여러 작업자에 나눠 실어야 할 때가 있어)
+      // 폰마다 되는 조합이 달라서 차례로 시도. 실패하면 메모리를 깨끗이 비우려고 화면을 새로고침한 뒤 다음 방식으로.
+      // (실패한 시도가 남긴 메모리 조각 때문에 다음 시도가 작은 메모리도 못 잡는 일이 있어서)
       const want = state.settings.nCtx;
-      const base = { reasoning: false, ctx_shift: true, n_parallel: 1 };
-      const split = window.crossOriginIsolated && typeof WebAssembly.Suspending === 'function';
-      const all = [
-        { id: 'gpu', label: 'GPU', gpu: true, n_ctx: want, p: {}, on: !!navigator.gpu && !prefs.gpuBad },
-        { id: 'cpu', label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 }, on: true },
-        { id: 'split2', label: 'CPU 나눠 싣기', gpu: false, n_ctx: want, p: { n_gpu_layers: 0, rpc_workers: 2 }, on: split },
-        { id: 'split3', label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, rpc_workers: 3, n_batch: 256, n_ubatch: 256 }, on: split },
-        { id: 'small', label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256 }, on: !split },
-      ].filter((t) => t.on);
-      // 지난번에 이 모델이 성공한 방식부터
-      const prev = prefs.modelMode?.[url];
-      const tries = prev ? [...all.filter((t) => t.id === prev), ...all.filter((t) => t.id !== prev)] : all;
-      logBuf.length = 0;
-      let ok = null, lastErr = null;
-      for (const [i, t] of tries.entries()) {
-        if (i) {
-          $('#loadDetail').textContent = `${t.label}로 다시 해보는 중 (${i + 1}/${tries.length})`;
-          await unload(true);
+      const tries = planTries(url, want, planIds);
+      const t = tries[Math.min(attempt, tries.length - 1)];
+      if (attempt === 0) logBuf.length = 0;
+      if (attempt > 0) $('#loadDetail').textContent = `${t.label}로 다시 해보는 중 (${attempt + 1}/${tries.length})`;
+      keepLog('A', [`--- 시도 ${attempt + 1}/${tries.length}: ${t.label} (${t.id}), n_ctx ${t.n_ctx}`]);
+      let ok = null;
+      try {
+        // (테스트용) localStorage 'pocketchat.debugFail'에 적힌 방식은 일부러 실패시킴
+        if ((localStorage.getItem('pocketchat.debugFail') || '').split(',').includes(t.id)) throw new Error('debug fail ' + t.id);
+        await wllama.loadModel(model, { reasoning: false, ctx_shift: true, n_parallel: 1, ...t.p, n_ctx: t.n_ctx });
+        ok = t;
+      } catch (e) {
+        keepLog('A', [`시도 ${attempt + 1} 실패: ${e?.message || e}`]);
+        if (t.id === 'gpu') { prefs.gpuBad = true; savePrefs(); } // GPU가 한 번 죽으면 이 폰에선 다음부터 건너뜀
+        dirty = true;
+        if (attempt + 1 < tries.length) {
+          // 다음 방식은 새로고침한 깨끗한 화면에서
+          retryAfterReload(url, attempt + 1, false, tries.map((x) => x.id));
+          throw Object.assign(new Error('retrying'), { retrying: true });
         }
-        keepLog('A', [`--- 시도 ${i + 1}: ${t.label} (${t.id}), n_ctx ${t.n_ctx}`]);
-        try {
-          await wllama.loadModel(model, { ...base, ...t.p, n_ctx: t.n_ctx });
-          ok = t; break;
-        } catch (e) {
-          lastErr = e;
-          keepLog('A', [`시도 ${i + 1} 실패: ${e?.message || e}`]);
-          // GPU가 한 번 죽으면 이 폰에선 다음부터 GPU를 건너뜀 (시간 아끼기)
-          if (t.id === 'gpu') { prefs.gpuBad = true; savePrefs(); }
-        }
+        throw Object.assign(new Error((e?.message || '알 수 없는 오류') + ' (모든 방식 실패)'), { diag: true });
       }
-      if (!ok) throw Object.assign(new Error((lastErr?.message || '알 수 없는 오류') + ' (모든 방식 실패)'), { diag: true });
       prefs.modelMode = { ...(prefs.modelMode || {}), [url]: ok.id }; savePrefs();
       const gpu = ok.gpu, nCtx = ok.n_ctx;
-      if (nCtx < want) toast(`메모리가 부족해서 컨텍스트를 ${nCtx}로 줄여서 불러왔어`);
+      if (nCtx < want) { state.settings.nCtx = nCtx; toast(`메모리가 부족해서 기억하는 대화 길이를 ${nCtx}로 줄였어`); }
       loaded = { url, name: modelLabel(url), nCtx, gpu, mode: ok.label };
       tokCache.clear();
       state.settings.modelUrl = url;
@@ -251,6 +278,7 @@ async function loadModel(url) {
     busy = false;
     enterChat();
   } catch (e) {
+    if (e?.retrying) return; // 곧 새로고침됨
     busy = false;
     const aborted = e?.name === 'AbortError' || loadAbort?.signal.aborted;
     if (!aborted) console.error(e);
@@ -266,6 +294,46 @@ async function loadModel(url) {
   if (pendingReload && loaded && !genAbort) { pendingReload = false; if (loaded.nCtx !== state.settings.nCtx) loadModel(loaded.url); }
 }
 let pendingReload = false;
+
+// ---------- 불러오기 방식 계획 + 새로고침 사이 이어가기 ----------
+const ATTEMPT_KEY = 'pocketchat.attempt';
+let dirty = false; // 이 화면에서 불러오기가 실패한 적 있는지
+function lowMemDevice() {
+  const heap = performance.memory?.jsHeapSizeLimit;
+  return (navigator.deviceMemory && navigator.deviceMemory <= 4) || (heap && heap < 3e9);
+}
+function planTries(url, want, ids) {
+  const split = window.crossOriginIsolated && typeof WebAssembly.Suspending === 'function';
+  const lite = Math.min(want, 1024);
+  const cores = navigator.hardwareConcurrency || 4;
+  const T = {
+    gpu: { id: 'gpu', label: 'GPU', gpu: true, n_ctx: want, p: {}, on: !!navigator.gpu && !prefs.gpuBad },
+    cpu: { id: 'cpu', label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 }, on: true },
+    lite: { id: 'lite', label: 'CPU 절약 모드', gpu: false, n_ctx: lite, p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256, n_threads: Math.min(4, cores) }, on: true },
+    st: { id: 'st', label: 'CPU 한 줄 모드', gpu: false, n_ctx: lite, p: { n_gpu_layers: 0, n_batch: 128, n_ubatch: 128, n_threads: 1 }, on: true },
+    split2: { id: 'split2', label: 'CPU 나눠 싣기', gpu: false, n_ctx: lite, p: { n_gpu_layers: 0, rpc_workers: 2, n_batch: 256, n_ubatch: 256, n_threads: Math.min(4, cores) }, on: split },
+  };
+  // 새로고침 전에 정한 순서가 있으면 그대로 (중간에 GPU를 빼도 순서가 안 밀리게)
+  if (ids?.length) return ids.map((k) => T[k]).filter(Boolean);
+  // 메모리 적은 폰은 가벼운 방식부터, 넉넉한 폰은 빠른 방식부터
+  const order = lowMemDevice() ? ['lite', 'st', 'split2', 'gpu'] : ['gpu', 'cpu', 'lite', 'split2', 'st'];
+  let list = order.map((k) => T[k]).filter((t) => t.on);
+  const prev = prefs.modelMode?.[url];
+  if (prev && list.some((t) => t.id === prev)) list = [...list.filter((t) => t.id === prev), ...list.filter((t) => t.id !== prev)];
+  return list;
+}
+function retryAfterReload(url, next, fresh, plan) {
+  const keep = fresh ? [] : logBuf.filter((l) => !l.startsWith('D ') && !/client connection/i.test(l)).slice(-80);
+  try { sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify({ url, next, plan: plan || null, ts: Date.now(), log: keep })); } catch {}
+  $('#loadDetail').textContent = '메모리를 비우려고 화면을 새로고침할게…';
+  setTimeout(() => location.reload(), 300);
+}
+function takePendingAttempt() {
+  let a = null;
+  try { a = JSON.parse(sessionStorage.getItem(ATTEMPT_KEY) || 'null'); sessionStorage.removeItem(ATTEMPT_KEY); } catch {}
+  if (!a || !a.url || Date.now() - a.ts > 120000) return null;
+  return a;
+}
 // 설정의 컨텍스트 크기가 지금 불러온 모델과 다르면 다시 불러옴 (답하는 중이면 끝난 뒤에)
 function applyCtx() {
   if (!loaded || loaded.nCtx === state.settings.nCtx) return;
@@ -273,7 +341,7 @@ function applyCtx() {
   loadModel(loaded.url);
 }
 function showDiag(name, err) {
-  const tail = logBuf.filter((l) => !l.startsWith('D ')).slice(-60);
+  const tail = logBuf.filter((l) => !l.startsWith('D ') && !/client connection/i.test(l)).slice(-80);
   $('#diagText').textContent = [`모델: ${name}`, `오류: ${err?.message || err}`, envSummary(), '', ...tail].join('\n');
   $('#diag').hidden = false;
 }
@@ -335,13 +403,14 @@ async function renderSetup() {
   $('#btnBack').hidden = !loaded;
   // RAM 4GB 이하 폰은 0.5B를 추천 (1.5B는 메모리에 겨우 들어가거나 못 들어감)
   const lowRam = navigator.deviceMemory && navigator.deviceMemory <= 4;
-  const isRec = (m) => (lowRam ? m.id === 'qwen25-05b' : !!m.rec);
+  const desktop = !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const isRec = (m) => (lowRam ? m.id === 'qwen25-05b' : desktop ? !!m.recBig : !!m.rec);
   $('#modelList').innerHTML = list.map((m, i) => {
     const c = has.get(m.url);
     const on = loaded?.url === m.url;
     return `<div class="card${isRec(m) ? ' rec' : ''}${on ? ' on' : ''}">
       <div class="card-h"><b>${esc(m.name)}</b><span>${c ? '받아둠 · ' + esc(fmtBytes(c.size)) : esc(m.size)}</span></div>
-      <p>${isRec(m) ? '<em>추천</em> ' : ''}${esc(m.note)}${lowRam && m.id === 'qwen25-15b' ? ' 메모리 4GB 폰에선 느리거나 안 열릴 수 있어.' : ''}</p>
+      <p>${isRec(m) ? '<em>추천</em> ' : ''}${esc(m.note)}${lowRam && (m.id === 'qwen25-15b' || m.big) ? ' 메모리 4GB 폰에선 안 열릴 가능성이 높아.' : ''}</p>
       <div class="row">
         <button class="btn" data-use="${i}">${on ? '사용 중' : c ? '이걸로 대화' : '받기'}</button>
         ${c && !on ? `<button class="btn ghost" data-del="${i}">지우기</button>` : ''}
@@ -480,7 +549,7 @@ async function generate(c) {
       const it = await wllama.createChatCompletion({
         messages, stream: true, abortSignal: genAbort.signal,
         temperature: state.settings.temp, max_tokens: maxReply(),
-        top_p: 0.9, min_p: 0.05, repeat_penalty: 1.1,
+        ...samplingFor(loaded.url),
         cache_prompt: true, chat_template_kwargs: { enable_thinking: false },
       });
       for await (const ch of it) {
@@ -675,6 +744,9 @@ async function importData(file) {
 async function start() {
   if (!navigator.onLine) document.body.classList.add('offline');
   updateChip();
+  // 불러오기 도중 새로고침한 거면 다음 방식으로 이어서
+  const pend = takePendingAttempt();
+  if (pend) { logBuf.push(...(pend.log || [])); loadModel(pend.url, pend.next, pend.plan); return; }
   const last = state.settings.modelUrl;
   const cached = await cachedModels();
   if (last && cached.some((m) => m.url === last)) {
