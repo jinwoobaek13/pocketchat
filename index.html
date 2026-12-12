@@ -36,6 +36,12 @@
       <p>모델을 한 번만 받아두면 그 뒤로는 비행기 모드에서도 대화할 수 있어. 대화 내용은 어디로도 안 나가.</p>
     </div>
     <button id="btnBack" class="btn ghost back" hidden>← 대화로 돌아가기</button>
+    <div id="diag" class="diag" hidden>
+      <b>모델을 메모리에 못 올렸어</b>
+      <p class="hint">아래 내용을 복사해서 보내주면 원인을 찾을 수 있어. 그동안 더 작은 모델(Qwen2.5 0.5B)을 써 봐.</p>
+      <pre id="diagText"></pre>
+      <button id="btnDiagCopy" class="btn ghost" type="button">문제 정보 복사</button>
+    </div>
     <h2>모델 고르기</h2>
     <div id="modelList" class="cards"></div>
 

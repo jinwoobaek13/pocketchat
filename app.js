@@ -114,9 +114,28 @@ const stripThink = (t) => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace
 
 // ---------- 엔진 ----------
 const ASSETS = { default: new URL('./wllama-4.0.0.wasm', import.meta.url).href };
-const quiet = { debug() {}, log() {}, warn: console.warn, error: console.error };
+// 엔진 로그를 최근 300줄까지 모아 둠: 모델 불러오기가 실패하면 원인을 화면에 보여주려고
+const logBuf = [];
+const keepLog = (lvl, args) => {
+  const line = args.map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(' ');
+  logBuf.push(lvl + ' ' + line.slice(0, 400));
+  if (logBuf.length > 300) logBuf.splice(0, logBuf.length - 300);
+};
+const engineLog = {
+  debug: (...a) => keepLog('D', a),
+  log: (...a) => keepLog('I', a),
+  warn: (...a) => { keepLog('W', a); console.warn(...a); },
+  error: (...a) => { keepLog('E', a); console.error(...a); },
+};
+function envSummary() {
+  return [
+    'UA: ' + navigator.userAgent,
+    `격리(멀티스레드): ${window.crossOriginIsolated} · 코어 ${navigator.hardwareConcurrency || '?'} · RAM ${navigator.deviceMemory ? navigator.deviceMemory + 'GB+' : '?'}`,
+    `WebGPU: ${!!navigator.gpu} · JSPI: ${typeof WebAssembly.Suspending === 'function'}`,
+  ].join('\n');
+}
 function newEngine() {
-  const w = new Wllama(ASSETS, { allowOffline: true, suppressNativeLog: true, logger: quiet, parallelDownloads: 2 });
+  const w = new Wllama(ASSETS, { allowOffline: true, suppressNativeLog: false, logger: engineLog, parallelDownloads: 2 });
   // 구형 브라우저용 예비 엔진(compat)은 필요할 때만 CDN에서 받음 (최신 안드로이드 크롬은 안 씀)
   return w;
 }
@@ -146,6 +165,7 @@ async function loadModel(url) {
   if (busy) return;
   busy = true;
   show('loading');
+  $('#diag').hidden = true;
   $('#loadTitle').textContent = modelLabel(url) + ' 준비 중…';
   $('#loadDetail').textContent = '';
   setBar(0);
@@ -179,20 +199,34 @@ async function loadModel(url) {
       replaced = true;
       loaded = null;
       await unload();
-      const nCtx = state.settings.nCtx;
-      const base = { n_ctx: nCtx, reasoning: false, ctx_shift: true };
-      let gpu = !!navigator.gpu;
-      try {
-        await wllama.loadModel(model, gpu ? base : { ...base, n_gpu_layers: 0 });
-      } catch (e) {
-        if (!gpu) throw e;
-        // 일부 폰은 WebGPU가 불안정해: CPU로 다시 시도
-        console.warn('GPU load failed, retry on CPU', e);
-        gpu = false;
-        await unload(true);
-        await wllama.loadModel(model, { ...base, n_gpu_layers: 0 });
+      // 폰마다 되는 조합이 달라서 차례로 시도: GPU → CPU → 메모리 아끼는 CPU
+      const want = state.settings.nCtx;
+      const base = { reasoning: false, ctx_shift: true, n_parallel: 1 };
+      const tries = [
+        ...(navigator.gpu ? [{ label: 'GPU', gpu: true, n_ctx: want, p: {} }] : []),
+        { label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 } },
+        { label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256 } },
+      ];
+      logBuf.length = 0;
+      let ok = null, lastErr = null;
+      for (const [i, t] of tries.entries()) {
+        if (i) {
+          $('#loadDetail').textContent = `${t.label}로 다시 해보는 중 (${i + 1}/${tries.length})`;
+          await unload(true);
+        }
+        keepLog('A', [`--- 시도 ${i + 1}: ${t.label}, n_ctx ${t.n_ctx}`]);
+        try {
+          await wllama.loadModel(model, { ...base, ...t.p, n_ctx: t.n_ctx });
+          ok = t; break;
+        } catch (e) {
+          lastErr = e;
+          keepLog('A', [`시도 ${i + 1} 실패: ${e?.message || e}`]);
+        }
       }
-      loaded = { url, name: modelLabel(url), nCtx, gpu };
+      if (!ok) throw Object.assign(new Error((lastErr?.message || '알 수 없는 오류') + ' (GPU/CPU 모두 실패)'), { diag: true });
+      const gpu = ok.gpu, nCtx = ok.n_ctx;
+      if (nCtx < want) toast(`메모리가 부족해서 컨텍스트를 ${nCtx}로 줄여서 불러왔어`);
+      loaded = { url, name: modelLabel(url), nCtx, gpu, mode: ok.label };
       tokCache.clear();
       state.settings.modelUrl = url;
       state.settings.modelName = loaded.name;
@@ -207,6 +241,7 @@ async function loadModel(url) {
     if (replaced) { await unload(true); loaded = null; }
     toast(aborted ? '받기를 멈췄어. 다시 누르면 이어서 받아.' : '모델을 못 불러왔어: ' + (e?.message || e));
     await renderSetup();
+    if (!aborted) showDiag(modelLabel(url), e);
     show('setup');
   } finally {
     loadAbort = null;
@@ -220,6 +255,11 @@ function applyCtx() {
   if (!loaded || loaded.nCtx === state.settings.nCtx) return;
   if (genAbort || busy) { pendingReload = true; return; }
   loadModel(loaded.url);
+}
+function showDiag(name, err) {
+  const tail = logBuf.filter((l) => !l.startsWith('D ')).slice(-60);
+  $('#diagText').textContent = [`모델: ${name}`, `오류: ${err?.message || err}`, envSummary(), '', ...tail].join('\n');
+  $('#diag').hidden = false;
 }
 async function unload(fresh) {
   try { if (wllama.isModelLoaded()) await wllama.exit(); } catch {}
@@ -326,7 +366,7 @@ function enterChat() {
 }
 function updateChip() {
   $('#botName').textContent = state.settings.name || '포켓챗';
-  $('#modelChip').textContent = loaded ? loaded.name + (loaded.gpu ? ' · GPU' : ' · CPU') : '모델 없음';
+  $('#modelChip').textContent = loaded ? loaded.name + ' · ' + (loaded.mode || (loaded.gpu ? 'GPU' : 'CPU')) : '모델 없음';
   $('#curModel').textContent = loaded ? `${loaded.name} · 컨텍스트 ${loaded.nCtx} · ${loaded.gpu ? 'WebGPU' : 'CPU'}` : '불러온 모델 없음';
 }
 
@@ -549,6 +589,9 @@ async function importData(file) {
   $('#btnChangeModel').onclick = async () => { if (busy || genAbort) return; closeSheets(); await renderSetup(); show('setup'); };
   $('#btnCancelLoad').onclick = () => loadAbort?.abort();
   $('#btnBack').onclick = () => { if (loaded) enterChat(); };
+  $('#btnDiagCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('#diagText').textContent); toast('복사했어. 채팅에 붙여넣어 줘'); } catch { toast('복사가 안 됐어. 화면을 캡처해 줘'); }
+  };
   $('#btnCustomUrl').onclick = () => {
     const u = $('#customUrl').value.trim();
     if (!/^https:\/\/.+\.gguf(\?.*)?$/i.test(u)) { toast('https로 시작하고 .gguf로 끝나는 주소를 넣어줘'); return; }
