@@ -2,7 +2,7 @@
 import { Wllama, WllamaAbortError } from './wllama-4.0.0.js';
 
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 const STORE_KEY = 'pocketchat.v1';
 const LOCAL_HOST = 'https://local.pocketchat/'; // 폰에서 불러온 파일에 붙이는 가짜 주소 (네트워크로 안 나감)
 
@@ -23,6 +23,11 @@ const MODELS = [
     id: 'exaone4-12b', name: 'EXAONE 4.0 1.2B', size: '약 0.8GB',
     note: 'LG가 만든 한국어 특화 모델. 비상업적 개인 사용만 허용돼.',
     url: HF + 'LGAI-EXAONE/EXAONE-4.0-1.2B-GGUF/resolve/main/EXAONE-4.0-1.2B-Q4_K_M.gguf',
+  },
+  {
+    id: 'exaone35-24b', name: 'EXAONE 3.5 2.4B', size: '약 1.6GB', big: true,
+    note: 'LG 한국어 특화 모델의 중간 크기. 1.2B보다 똑똑하고 4B보다 가벼워. 비상업적 개인 사용만 허용돼.',
+    url: HF + 'LGAI-EXAONE/EXAONE-3.5-2.4B-Instruct-GGUF/resolve/main/EXAONE-3.5-2.4B-Instruct-Q4_K_M.gguf',
   },
   {
     id: 'gemma3-1b', name: 'Gemma 3 1B', size: '약 0.8GB',
@@ -208,6 +213,10 @@ const PREFS_KEY = 'pocketchat.device.v1';
 let prefs = {};
 try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch {}
 const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {} };
+if (!prefs.m18) {
+  for (const [u, ids] of Object.entries(prefs.avoid || {})) if (ids.includes('gpu') && prefs.modelMode?.[u] === 'cpu') delete prefs.modelMode[u];
+  prefs.m18 = true; savePrefs();
+}
 let loaded = null; // { url, name, nCtx, gpu }
 let busy = false;
 let genAbort = null;
@@ -336,6 +345,7 @@ function planTries(url, want, ids) {
   const cores = navigator.hardwareConcurrency || 4;
   const T = {
     gpu: { id: 'gpu', label: 'GPU', gpu: true, n_ctx: want, p: {}, on: !!navigator.gpu && !prefs.gpuBad },
+    gpuhalf: { id: 'gpuhalf', label: 'GPU 반반', gpu: true, n_ctx: want, p: { n_gpu_layers: 16 }, on: !!navigator.gpu },
     cpu: { id: 'cpu', label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 }, on: true },
     lite: { id: 'lite', label: 'CPU 절약 모드', gpu: false, n_ctx: lite, p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256, n_threads: Math.min(4, cores) }, on: true },
     st: { id: 'st', label: 'CPU 한 줄 모드', gpu: false, n_ctx: lite, p: { n_gpu_layers: 0, n_batch: 128, n_ubatch: 128, n_threads: 1 }, on: true },
@@ -344,7 +354,7 @@ function planTries(url, want, ids) {
   // 새로고침 전에 정한 순서가 있으면 그대로 (중간에 GPU를 빼도 순서가 안 밀리게)
   if (ids?.length) return ids.map((k) => T[k]).filter(Boolean);
   // 메모리 적은 폰은 가벼운 방식부터, 넉넉한 폰은 빠른 방식부터
-  const order = lowMemDevice() ? ['lite', 'st', 'split2', 'gpu'] : ['gpu', 'cpu', 'lite', 'split2', 'st'];
+  const order = lowMemDevice() ? ['lite', 'st', 'split2', 'gpuhalf', 'gpu'] : ['gpu', 'gpuhalf', 'cpu', 'lite', 'split2', 'st'];
   let list = order.map((k) => T[k]).filter((t) => t.on);
   // 답하다가 엔진이 멈췄던 방식은 이 모델에선 빼기 (다 빠지면 그냥 전부)
   const avoid = prefs.avoid?.[url] || [];
@@ -605,6 +615,7 @@ async function generate(c) {
         // 엔진이 멈춤: 원인 기록하고, 이 모델은 다음부터 이번 방식을 피해서 다시 불러옴
         a.diag = [`모델: ${loaded.name} · 방식: ${loaded.mode} (${loaded.modeId})`, `오류: ${msg}`, envSummary(), '', ...logBuf.filter((l) => !l.startsWith('D ') && !/client connection/i.test(l)).slice(-60)].join('\n');
         prefs.avoid = { ...(prefs.avoid || {}), [loaded.url]: [...new Set([...(prefs.avoid?.[loaded.url] || []), loaded.modeId])] };
+        if (prefs.modelMode) delete prefs.modelMode[loaded.url];
         savePrefs();
         crashed = loaded.url;
         a.content = (a.content ? a.content + '\n\n' : '') + `(엔진이 멈췄어: ${loaded.mode} 방식이 이 컴퓨터/폰에선 버거운 것 같아. 더 안전한 방식으로 다시 불러올게.)`;
