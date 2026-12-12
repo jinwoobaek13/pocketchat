@@ -140,6 +140,11 @@ function newEngine() {
   return w;
 }
 let wllama = newEngine();
+// 이 폰에서 어떤 방식이 됐는지 기억 (대화 백업과는 별개)
+const PREFS_KEY = 'pocketchat.device.v1';
+let prefs = {};
+try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch {}
+const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {} };
 let loaded = null; // { url, name, nCtx, gpu }
 let busy = false;
 let genAbort = null;
@@ -199,14 +204,21 @@ async function loadModel(url) {
       replaced = true;
       loaded = null;
       await unload();
-      // 폰마다 되는 조합이 달라서 차례로 시도: GPU → CPU → 메모리 아끼는 CPU
+      // 폰마다 되는 조합이 달라서 차례로 시도: GPU → CPU → 나눠 싣는 CPU
+      // (메모리 4GB급 폰은 1GB짜리 덩어리를 한 번에 못 잡아서, 모델을 여러 작업자에 나눠 실어야 할 때가 있어)
       const want = state.settings.nCtx;
       const base = { reasoning: false, ctx_shift: true, n_parallel: 1 };
-      const tries = [
-        ...(navigator.gpu ? [{ label: 'GPU', gpu: true, n_ctx: want, p: {} }] : []),
-        { label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 } },
-        { label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256 } },
-      ];
+      const split = window.crossOriginIsolated && typeof WebAssembly.Suspending === 'function';
+      const all = [
+        { id: 'gpu', label: 'GPU', gpu: true, n_ctx: want, p: {}, on: !!navigator.gpu && !prefs.gpuBad },
+        { id: 'cpu', label: 'CPU', gpu: false, n_ctx: want, p: { n_gpu_layers: 0 }, on: true },
+        { id: 'split2', label: 'CPU 나눠 싣기', gpu: false, n_ctx: want, p: { n_gpu_layers: 0, rpc_workers: 2 }, on: split },
+        { id: 'split3', label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, rpc_workers: 3, n_batch: 256, n_ubatch: 256 }, on: split },
+        { id: 'small', label: 'CPU 절약 모드', gpu: false, n_ctx: Math.min(want, 1024), p: { n_gpu_layers: 0, n_batch: 256, n_ubatch: 256 }, on: !split },
+      ].filter((t) => t.on);
+      // 지난번에 이 모델이 성공한 방식부터
+      const prev = prefs.modelMode?.[url];
+      const tries = prev ? [...all.filter((t) => t.id === prev), ...all.filter((t) => t.id !== prev)] : all;
       logBuf.length = 0;
       let ok = null, lastErr = null;
       for (const [i, t] of tries.entries()) {
@@ -214,16 +226,19 @@ async function loadModel(url) {
           $('#loadDetail').textContent = `${t.label}로 다시 해보는 중 (${i + 1}/${tries.length})`;
           await unload(true);
         }
-        keepLog('A', [`--- 시도 ${i + 1}: ${t.label}, n_ctx ${t.n_ctx}`]);
+        keepLog('A', [`--- 시도 ${i + 1}: ${t.label} (${t.id}), n_ctx ${t.n_ctx}`]);
         try {
           await wllama.loadModel(model, { ...base, ...t.p, n_ctx: t.n_ctx });
           ok = t; break;
         } catch (e) {
           lastErr = e;
           keepLog('A', [`시도 ${i + 1} 실패: ${e?.message || e}`]);
+          // GPU가 한 번 죽으면 이 폰에선 다음부터 GPU를 건너뜀 (시간 아끼기)
+          if (t.id === 'gpu') { prefs.gpuBad = true; savePrefs(); }
         }
       }
-      if (!ok) throw Object.assign(new Error((lastErr?.message || '알 수 없는 오류') + ' (GPU/CPU 모두 실패)'), { diag: true });
+      if (!ok) throw Object.assign(new Error((lastErr?.message || '알 수 없는 오류') + ' (모든 방식 실패)'), { diag: true });
+      prefs.modelMode = { ...(prefs.modelMode || {}), [url]: ok.id }; savePrefs();
       const gpu = ok.gpu, nCtx = ok.n_ctx;
       if (nCtx < want) toast(`메모리가 부족해서 컨텍스트를 ${nCtx}로 줄여서 불러왔어`);
       loaded = { url, name: modelLabel(url), nCtx, gpu, mode: ok.label };
@@ -317,12 +332,15 @@ async function renderSetup() {
     .map((m) => ({ id: m.url, name: modelLabel(m.url), size: fmtBytes(m.size), note: m.url.startsWith(LOCAL_HOST) ? '폰에서 불러온 파일' : '직접 넣은 주소', url: m.url }));
   const list = [...MODELS, ...extra];
   $('#btnBack').hidden = !loaded;
+  // RAM 4GB 이하 폰은 0.5B를 추천 (1.5B는 메모리에 겨우 들어가거나 못 들어감)
+  const lowRam = navigator.deviceMemory && navigator.deviceMemory <= 4;
+  const isRec = (m) => (lowRam ? m.id === 'qwen25-05b' : !!m.rec);
   $('#modelList').innerHTML = list.map((m, i) => {
     const c = has.get(m.url);
     const on = loaded?.url === m.url;
-    return `<div class="card${m.rec ? ' rec' : ''}${on ? ' on' : ''}">
+    return `<div class="card${isRec(m) ? ' rec' : ''}${on ? ' on' : ''}">
       <div class="card-h"><b>${esc(m.name)}</b><span>${c ? '받아둠 · ' + esc(fmtBytes(c.size)) : esc(m.size)}</span></div>
-      <p>${m.rec ? '<em>추천</em> ' : ''}${esc(m.note)}</p>
+      <p>${isRec(m) ? '<em>추천</em> ' : ''}${esc(m.note)}${lowRam && m.id === 'qwen25-15b' ? ' 메모리 4GB 폰에선 느리거나 안 열릴 수 있어.' : ''}</p>
       <div class="row">
         <button class="btn" data-use="${i}">${on ? '사용 중' : c ? '이걸로 대화' : '받기'}</button>
         ${c && !on ? `<button class="btn ghost" data-del="${i}">지우기</button>` : ''}
