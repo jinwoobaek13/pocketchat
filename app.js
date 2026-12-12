@@ -2,7 +2,7 @@
 import { Wllama, WllamaAbortError } from './wllama-4.0.0.js';
 
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const STORE_KEY = 'pocketchat.v1';
 const LOCAL_HOST = 'https://local.pocketchat/'; // 폰에서 불러온 파일에 붙이는 가짜 주소 (네트워크로 안 나감)
 
@@ -61,11 +61,36 @@ function samplingFor(url) {
   return { top_p: 0.9, top_k: 40, min_p: 0.05, repeat_penalty: 1.1 };
 }
 
+// 작은 모델은 규칙 글보다 "이미 주고받은 대화"의 말투를 훨씬 잘 따라 해서,
+// examples를 실제 대화처럼 앞에 깔아 줌 (화면엔 안 보임)
+const OFFLINE_RULE = '너는 인터넷에 연결돼 있지 않아서 날씨, 뉴스, 요즘 유행, 가게 정보 같은 실시간 정보는 몰라. 그런 걸 물으면 모른다고 말해.';
 const PERSONAS = [
-  { label: '반말 친구', name: '포키', prompt: '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 존댓말(~요, ~습니다)은 절대 쓰지 마. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.\n\n말투 예시:\n사용자: 너 뭐 할 줄 알아?\n너: 나? 궁금한 거 대답해 주고, 글 다듬어 주고, 심심하면 같이 수다 떨 수 있어. 뭐 해볼래?\n사용자: 오늘 너무 피곤하다\n너: 아 고생했네… 오늘은 일찍 씻고 푹 자. 내일 일은 내일 생각하자!' },
-  { label: '존댓말 비서', name: '비서', prompt: '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.\n\n말투 예시:\n사용자: 내일 일정 정리 좀 도와줘\n비서: 네, 도와드릴게요. 내일 해야 할 일을 알려주시면 시간 순서대로 정리해 드리겠습니다.' },
-  { label: '영어 선생님', name: 'Teacher', prompt: 'You are a friendly English tutor for a Korean learner. Reply in simple English, then add a short Korean explanation. Gently correct the user\'s English mistakes.' },
+  {
+    label: '반말 친구', name: '포키',
+    prompt: '너는 사용자의 친한 친구야. 항상 한국어 반말로만 말해. 존댓말(~요, ~습니다, ~세요)은 절대 쓰지 마. 영어 단어를 섞지 말고 한국어로만 말해. 답은 2~4문장으로 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해. ' + OFFLINE_RULE,
+    examples: [
+      ['너 뭐 할 줄 알아?', '나? 궁금한 거 대답해 주고, 글 다듬어 주고, 심심하면 같이 수다 떨 수 있어. 뭐 해볼래?'],
+      ['오늘 너무 피곤하다', '아 고생했네… 오늘은 일찍 씻고 푹 자. 내일 일은 내일 생각하자!'],
+      ['내일 날씨 어때?', '아 그건 내가 몰라. 난 인터넷이 안 돼서 날씨는 못 봐. 날씨 앱 한번 확인해 봐!'],
+    ],
+  },
+  {
+    label: '존댓말 비서', name: '비서',
+    prompt: '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 영어 단어를 섞지 말고 한국어로만 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요. 당신은 인터넷에 연결돼 있지 않아서 날씨, 뉴스 같은 실시간 정보는 모릅니다. 그런 질문에는 모른다고 답하세요.',
+    examples: [
+      ['내일 일정 정리 좀 도와줘', '네, 도와드릴게요. 내일 해야 할 일을 알려주시면 시간 순서대로 정리해 드리겠습니다.'],
+      ['오늘 뉴스 알려줘', '죄송하지만 저는 인터넷에 연결되어 있지 않아서 최신 뉴스는 알 수 없습니다. 뉴스 앱을 확인해 주세요.'],
+    ],
+  },
+  {
+    label: '영어 선생님', name: 'Teacher',
+    prompt: 'You are a friendly English tutor for a Korean learner. Reply in simple English, then add a short Korean explanation. Gently correct the user\'s English mistakes. You are offline, so you do not know news, weather or other real-time information.',
+    examples: [
+      ['I go to school yesterday.', 'Nice try! It should be "I went to school yesterday." 😊\n(어제 일이니까 go의 과거형 went를 써야 해요.)'],
+    ],
+  },
 ];
+const examplesFor = (prompt) => PERSONAS.find((p) => p.prompt === prompt)?.examples || [];
 
 const DEFAULTS = {
   name: PERSONAS[0].name, prompt: PERSONAS[0].prompt,
@@ -79,9 +104,12 @@ function load() {
   try { s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch {}
   s = s && typeof s === 'object' ? s : {};
   const st = { ...DEFAULTS, ...(s.settings || {}) };
+  // 예전 버전의 기본 성격 문구를 그대로 쓰던 사람은 새 문구로 자동 교체
   const OLD = {
     '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.': PERSONAS[0].prompt,
     '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.': PERSONAS[1].prompt,
+    '너는 사용자의 친한 친구야. 항상 한국어 반말로 편하게 대화해. 존댓말(~요, ~습니다)은 절대 쓰지 마. 답은 짧고 자연스럽게 하고, 모르는 건 모른다고 솔직하게 말해.\n\n말투 예시:\n사용자: 너 뭐 할 줄 알아?\n너: 나? 궁금한 거 대답해 주고, 글 다듬어 주고, 심심하면 같이 수다 떨 수 있어. 뭐 해볼래?\n사용자: 오늘 너무 피곤하다\n너: 아 고생했네… 오늘은 일찍 씻고 푹 자. 내일 일은 내일 생각하자!': PERSONAS[0].prompt,
+    '당신은 친절하고 꼼꼼한 개인 비서입니다. 항상 한국어 존댓말로 간결하고 정확하게 답하세요. 확실하지 않은 내용은 추측이라고 밝히세요.\n\n말투 예시:\n사용자: 내일 일정 정리 좀 도와줘\n비서: 네, 도와드릴게요. 내일 해야 할 일을 알려주시면 시간 순서대로 정리해 드리겠습니다.': PERSONAS[1].prompt,
   };
   if (OLD[st.prompt]) st.prompt = OLD[st.prompt];
   return {
@@ -510,6 +538,11 @@ async function buildMessages(msgs) {
   const sys = (state.settings.prompt || '').trim();
   const budget = loaded.nCtx - maxReply() - 48;
   let used = sys ? (await countTokens(sys)) + 8 : 0;
+  // 말투 예시 대화 (자리가 모자라면 생략)
+  let ex = examplesFor(state.settings.prompt).flatMap(([u, a]) => [{ role: 'user', content: u }, { role: 'assistant', content: a }]);
+  let exN = 0;
+  for (const m of ex) exN += (await countTokens(m.content)) + 8;
+  if (used + exN > budget / 2) ex = []; else used += exN;
   const keep = [];
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i];
@@ -521,7 +554,7 @@ async function buildMessages(msgs) {
     used += n; keep.unshift(m);
   }
   while (keep.length && keep[0].role !== 'user') keep.shift();
-  return { messages: sys ? [{ role: 'system', content: sys }, ...keep] : keep, dropped: msgs.length - keep.length };
+  return { messages: [...(sys ? [{ role: 'system', content: sys }] : []), ...ex, ...keep], dropped: msgs.length - keep.length };
 }
 
 async function send(text) {
